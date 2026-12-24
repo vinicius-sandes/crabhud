@@ -22,6 +22,7 @@ Load the mod from your clone with `CLAUDE_CODE_PLUGIN_DIRS=/path/to/crabhud`. Th
 
 - `hooks/bar-styles.ts`: the progress bar styles.
 - `hooks/hud-svg.ts` and `hooks/hud-client.tsx`: the HUD drawing.
+- `hooks/layers.ts`: splits a drawing into a still picture and the frames that move, so an animation never makes the app draw the whole chat again. What moves in the band, the HUD or the panel goes through it, with one animation per element.
 - `hooks/portraits.ts`: the panel portraits.
 - `hooks/words.ts`: the panel's, the bar's and the `/crabhud` command's words in each language.
 - `hooks/hud-words.ts`: the HUD's words, colours and number formats.

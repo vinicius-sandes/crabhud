@@ -96,6 +96,18 @@ async function shown(ui: any): Promise<string> {
   return texts.map((t: { text: string }) => t.text).join('')
 }
 
+// A drawing of the app whole: its picture (known by a mark in it, or by how its alt
+// starts) and the frames that move behind it and over it.
+async function whole(ui: any, mark: string): Promise<string> {
+  const all = (await ui.findAll({ type: 'Svg' })) as any[]
+  const at = all.findIndex(s => !s.props.isInteractive && (String(s.props.source).includes(mark) || String(s.props.alt).startsWith(mark)))
+  const isFrame = (i: number) => !!all[i]?.props.isInteractive
+  let [from, to] = [at, at]
+  while (isFrame(from - 1)) from--
+  while (isFrame(to + 1)) to++
+  return all.slice(from, to + 1).map(s => String(s.props.source)).join('\n')
+}
+
 // The app's HUD: one Svg the hook draws, and its ▾/▴ Button.
 async function hudSvg(ui: any): Promise<any> {
   return (await ui.findAll({ type: 'Svg' })).find((s: any) => String(s.props.source).includes('data-hud='))
@@ -242,7 +254,7 @@ test('ultracode shimmers behind the band and stays readable', async ($, on) => {
   console.log(`desktop ultracode: ${drawing.props.alt}`)
   expect(drawing.props.alt).toContain('Ultracode')
   expect(drawing.props.alt).toContain('$4.32')
-  expect(String(drawing.props.source)).toContain('class="uw"')
+  expect(await whole(app, 'data-hud=')).toContain('class="uw"')
   expect(String(drawing.props.source)).toContain('#F25F8B')
   await app.unmount()
   for (const surface of ['terminal'] as const) {
@@ -291,12 +303,12 @@ test('compact fits every width and the cost is never cut', async ($, on) => {
     expect(line.length <= columns).toBe(true)
   }
   await ui.unmount()
-  // The app: the drawing fits the band, and the cost ends inside it.
+  // The app: the drawing fits the band, and the cost (or the reset it takes turns with) ends inside it.
   for (const bodyColumns of [160, 100, 70, 45]) {
     const app = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...BAND, props: { ...BAND.props, bodyColumns } } as any)
     const d = await hudSvg(app)
     const src = String(d.props.source)
-    const costX = Number(src.match(/x="([\d.]+)"[^>]*>\$4\.32<\/text>/)?.[1])
+    const costX = Number(src.match(/x="([\d.]+)"[^>]*>(?:\$4\.32|5h ↻ [^<]+)<\/text>/)?.[1])
     const width = hudSize(d).width
     console.log(`desktop ${bodyColumns}: width ${width}, cost at ${costX}`)
     expect(width <= bodyColumns * 8).toBe(true)
@@ -334,10 +346,10 @@ test('compact: the terminal spinner turns in a box of fixed width, so the row ne
   // The app: the ✻ turns in CSS around its own centre (drawn, not typed, so it does
   // not bob); idle, a check.
   const appIdle = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...BAND } as any)
-  expect(String((await hudSvg(appIdle)).props.source)).not.toContain('class="spin"')
+  expect(await whole(appIdle, 'data-hud=')).not.toContain('class="spin"')
   await appIdle.unmount()
   const appBusy = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...BAND, props: { ...BAND.props, isWorking: true } } as any)
-  const busy = String((await hudSvg(appBusy)).props.source)
+  const busy = await whole(appBusy, 'data-hud=')
   expect(busy).toContain('class="spin"')
   expect(busy).not.toContain('transform-box:fill-box;transform-origin:center;animation:hs')
   await appBusy.unmount()
@@ -1074,8 +1086,8 @@ test('at work the crab walks the free part of the row; asleep it keeps still', a
   const walk = await svgWith(busy, 'data-walk=')
   expect(String(walk?.props.source)).toContain('data-walk="think"')
   // The smoke behind it, and its clothes on the way.
-  expect(String(walk?.props.source)).toContain('class="sm0')
-  expect(String(walk?.props.source)).toContain('c-m-think walk')
+  expect(await whole(busy, 'data-walk=')).toContain('class="sm0')
+  expect(await whole(busy, 'data-walk=')).toContain('c-m-think walk')
   await busy.unmount()
   const idle = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...BAND } as any)
   expect(await svgWith(idle, 'data-walk=')).toBeUndefined()
@@ -1089,7 +1101,7 @@ test('a new mood sets the crab off from where it stood, never from the start', a
   let reading = ''
   on('tool.call', (async () => {
     const ui = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...WORKING_BAND } as any)
-    reading = String((await svgWith(ui, 'data-walk='))?.props.source)
+    reading = await whole(ui, 'data-walk=')
     await ui.unmount()
     return { result: 'ok' }
   }) as any)
@@ -1097,11 +1109,12 @@ test('a new mood sets the crab off from where it stood, never from the start', a
   await start($, on)
   await $.turn.start({ text: 'go', turnId: 'x' } as any)
   const first = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...WORKING_BAND } as any)
-  const thinking = String((await svgWith(first, 'data-walk='))?.props.source)
+  const thinking = await whole(first, 'data-walk=')
   await first.unmount()
   expect(thinking).toContain('data-walk="think"')
   // Where the thinking crab stands 5 s in: its loop's stop 1 (it stops there from 14% to 50% of 16 s).
-  const stop1 = Number(thinking.match(/14(?:\.\d+)?%\{transform:translateX\((\d+)px\)\}/)?.[1])
+  const stop1Of = (src: string) => Number(src.match(/@keyframes mv\{0%\{transform:translateX\((\d+)px\)\}/)?.[1])
+  const stop1 = stop1Of(thinking)
   // The first scene has no costume to change from.
   expect(thinking).not.toContain('@keyframes cin')
   await clock.advance(5000)
@@ -1109,8 +1122,8 @@ test('a new mood sets the crab off from where it stood, never from the start', a
   expect(reading).toContain('data-walk="analyze"')
   // It runs off from right where the thinking crab stood, not from the new loop's start,
   // and the new costume fades in.
-  const from = Number(reading.match(/@keyframes rn\{from\{transform:translateX\((\d+)px\)\}/)?.[1])
-  expect(from).toBe(stop1)
+  const way = Number(reading.match(/@keyframes rn\{from\{transform:translateX\((-?\d+)px\)\}/)?.[1])
+  expect(stop1Of(reading) + way).toBe(stop1)
   expect(reading).toContain('@keyframes cin')
 })
 
@@ -1272,8 +1285,7 @@ async function teamCard($: any, on: any, files: Map<string, string>) {
   await start($, on)
   await $.agent.spawn({ tool_use_id: 'tu-1', prompt: 'brew', description: 'Brew the coffee', subagentType: 'barista-team' } as any)
   const ui = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...PANEL } as any)
-  const card = (await ui.findAll({ type: 'Svg' })).find((s: any) => String(s.props.alt).startsWith('Brew'))
-  const source = String(card?.props.source)
+  const source = await whole(ui, 'Brew')
   await ui.unmount()
   return source
 }
@@ -1734,4 +1746,153 @@ test('the panel: no tiles, the crew on the usage line, Collapse on the top row',
   // The group's count sits right after its name.
   expect(all).toMatch(/>start<\/tspan><tspan[^>]*> 5\/8</)
   await pane.unmount()
+})
+
+// ---- What moves is a frame of its own, never a picture (see hooks/layers.ts) ----
+
+const svgsOf = async (ui: any) => (await ui.findAll({ type: 'Svg' })) as any[]
+const framesOf = async (ui: any) => (await svgsOf(ui)).filter(s => s.props.isInteractive)
+const sources = (svgs: any[]) => svgs.map(s => String(s.props.source))
+
+test('in the app nothing that keeps moving is drawn as a picture, in any style', async ($, on) => {
+  world(on)
+  panes(on)
+  on('agent.spawn', () => ({ agentId: 'agent-1', model: 'claude-opus-5-5' }) as any)
+  await start($, on)
+  await $.session.measure(measure)
+  await $.agent.spawn({ tool_use_id: 'tu-1', prompt: 'x', description: 'Cook the eggs', subagentType: 'crab-medium' } as any)
+  await ($.tool as any).call({ tool: 'mcp__crabhud__step', done: 1, total: 4, agentId: 'agent-1' } as any)
+  const check = async (what: string, view: any) => {
+    const ui = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...view } as any)
+    const all = await svgsOf(ui)
+    for (const s of all) {
+      const src = String(s.props.source)
+      if (s.props.isInteractive) {
+        // The app sizes a frame by these props alone, and loads it anew when its alt changes.
+        expect([what, s.props.alt, s.props.width > 0, s.props.height > 0]).toEqual([what, '', true, true])
+        expect(src).toContain('animation:')
+        expect(src).not.toContain('<text class="t"')
+        // One animation to an element: two of one property on it keep the main thread busy.
+        const lists = [...src.replace(/\([^()]*\)/g, '').matchAll(/animation:([^;}]*)/g)].map(m => m[1] ?? '')
+        expect([what, lists.filter(l => l.includes(','))]).toEqual([what, []])
+      } else expect([what, /animation:[^;}]*infinite/.test(src)]).toEqual([what, false])
+    }
+    await ui.unmount()
+    return all.filter(s => s.props.isInteractive).length
+  }
+  for (const style of ALL_STYLES) {
+    await $.command.run({ command: 'crabhud', args: `style ${style}` } as any)
+    await ($.tool as any).call(PROGRESS)
+    const bar = await check(`${style}: bar`, WORKING_BAND)
+    const panel = await check(`${style}: panel`, PANEL)
+    // The bar's crab and the spinner at least; the card's crab and its status dot.
+    expect([style, bar >= 2, panel >= 2]).toEqual([style, true, true])
+  }
+})
+
+test('a redraw keeps the frames: the clock, the note and the readings change the pictures only', async ($, on) => {
+  const { clock } = world(on)
+  panes(on)
+  tools(on)
+  on('turn.start', ((_$: unknown, e: any) => ({ turnId: e.turnId })) as any)
+  await start($, on)
+  await $.session.measure(measure)
+  await $.turn.start({ text: 'go', turnId: 'x' } as any)
+  const ui = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...WORKING_BAND } as any)
+  const look = async () => ({ frames: await framesOf(ui), text: String((await svgWith(ui, 'data-walk='))?.props.source) })
+  const before = await look()
+  expect(before.frames.length >= 2).toBe(true)
+  await clock.advance(7000)
+  await ui.redraw()
+  const after = await look()
+  // The row's words moved on ("0s", then "7s"); its frames, their size and their order did not.
+  expect(after.text === before.text).toBe(false)
+  expect(after.frames.map((s: any) => s.props)).toEqual(before.frames.map((s: any) => s.props))
+  await ui.unmount()
+})
+
+test("a subagent's step redraws its own card; the others wait for the panel's slower clock", async ($, on) => {
+  const { clock } = world(on)
+  panes(on)
+  let n = 0
+  on('agent.spawn', () => ({ agentId: `agent-${++n}`, model: 'claude-opus-5-5' }) as any)
+  await start($, on)
+  await $.agent.spawn({ tool_use_id: 'tu-1', prompt: 'a', description: 'Cook the eggs', subagentType: 'crab-medium' } as any)
+  await $.agent.spawn({ tool_use_id: 'tu-2', prompt: 'b', description: 'Chase the test', subagentType: 'crab-heavy' } as any)
+  const ui = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...PANEL } as any)
+  const card = async (name: string) => String((await svgsOf(ui)).find(s => String(s.props.alt).startsWith(name))?.props.source)
+  const [cook, chase, frames] = [await card('Cook'), await card('Chase'), sources(await framesOf(ui))]
+  await clock.advance(3000)
+  await ($.tool as any).call({ tool: 'mcp__crabhud__step', done: 0, total: 4, note: 'whisking', agentId: 'agent-1' } as any)
+  await ui.redraw()
+  expect(await card('Cook')).toContain('whisking')
+  expect(cook).not.toContain('whisking')
+  expect(await card('Chase')).toBe(chase)
+  await clock.advance(3000)
+  await ui.redraw()
+  expect(await card('Chase')).toContain('5s')
+  // The crabs went on through all of it.
+  const crabs = (all: string[]) => all.filter(s => s.includes(' run"'))
+  expect(crabs(sources(await framesOf(ui)))).toEqual(crabs(frames))
+  await ui.unmount()
+})
+
+test('a card carries only its own styles', async ($, on) => {
+  world(on)
+  panes(on)
+  on('agent.spawn', () => ({ agentId: 'agent-1', model: 'claude-opus-5-5' }) as any)
+  await start($, on)
+  await $.agent.spawn({ tool_use_id: 'tu-1', prompt: 'x', description: 'Cook the eggs', subagentType: 'crab-medium' } as any)
+  const ui = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...PANEL } as any)
+  const src = await whole(ui, 'Cook')
+  expect(src).toContain('.c-medium.run .egg{')
+  expect(src).not.toContain('.c-heavy')
+  expect(src).not.toContain('@keyframes scan')
+  console.log(`card: ${src.length} characters in all`)
+  expect(src.length < 10_000).toBe(true)
+  await ui.unmount()
+})
+
+test("many subagents' numbers reach the panel together, on its clock; an ending brings its own at once", async ($, on) => {
+  const { clock } = world(on)
+  panes(on)
+  let n = 0
+  on('agent.spawn', () => ({ agentId: `agent-${++n}`, model: 'claude-opus-5-5' }) as any)
+  on('turn.complete', () => ({ text: 'Done.' }) as any)
+  on('turn.step', async function* (_$: unknown, e: any) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], usage: { model: 'claude-opus-5-5', input_tokens: 1000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } }
+  } as any)
+  await start($, on)
+  for (const [i, name] of ['Cook the eggs', 'Chase the test'].entries()) await $.agent.spawn({ tool_use_id: `tu-${i}`, prompt: 'x', description: name, subagentType: 'crab-medium' } as any)
+  const step = async (agentId: string) => {
+    for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'claude-opus-5-5', effort: 'medium', messageCount: 1, agentId } as any));
+  }
+  const ui = await $.ui.mount({ plugin: 'crabhud', surface: 'desktop', ...PANEL } as any)
+  const card = async (name: string) => String((await svgsOf(ui)).find(s => String(s.props.alt).startsWith(name))?.props.source)
+  await clock.advance(1000)
+  const before = await card('Cook')
+  for (let i = 0; i < 3; i++) await step('agent-1')
+  await step('agent-2')
+  // Three responses in, the card still stands as it was: nothing was drawn again for them.
+  expect(await card('Cook')).toBe(before)
+  await clock.advance(5000)
+  await ui.redraw()
+  const after = await card('Cook')
+  expect(after === before).toBe(false)
+  // Its cost is the three responses' sum ($4 per million in, 1000 tokens each).
+  const cost = async (name: string) => Number((await card(name)).match(/≈\$([\d.]+)/)?.[1])
+  expect(await cost('Cook')).toBe(0.01)
+  // What waits when a subagent ends comes with its end, and nothing is counted twice.
+  for (let i = 0; i < 5; i++) await step('agent-1')
+  await $.turn.complete({ agentId: 'agent-1', reason: 'answer', answer: 'Done.', turnId: 'a1' } as any)
+  await ui.redraw()
+  expect(await cost('Cook')).toBe(0.03)
+  await clock.advance(5000)
+  await ui.redraw()
+  expect(await cost('Cook')).toBe(0.03)
+  // Woken up after it was done, it shows at work right away.
+  await step('agent-1')
+  await ui.redraw()
+  expect((await svgsOf(ui)).some(s => String(s.props.alt).startsWith('Cook') && String(s.props.alt).endsWith('running'))).toBe(true)
+  await ui.unmount()
 })

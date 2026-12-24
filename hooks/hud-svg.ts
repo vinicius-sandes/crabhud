@@ -1,7 +1,8 @@
 // The HUD in the app: one SVG the hooks module draws (the desktop's Client
 // draws text only), closed in one row or open in four or more. The bars come
-// from bar-styles; the ✻'s turn and Ultracode's wave are CSS
-// animations, so the drawing moves without redrawing. Pure, no `$`.
+// from bar-styles; the ✻'s turn, the rings and Ultracode's wave are CSS
+// animations, each a transform or an opacity, which the app runs in frames of
+// their own over the still words (see layers.ts). Pure, no `$`.
 
 import type { HudLimit, HudProps } from '../types'
 import { BAR_CSS, barSvg } from './bar-styles'
@@ -21,13 +22,13 @@ const CSS = `.t{fill:#1f1f1f}.m{fill:#6f6d67}.sep{fill:#c9c7c0}.rt{stroke:#dedbd
 .rb{animation:rb 2.6s ease-in-out infinite}@keyframes rb{50%{opacity:.72}}
 @media (prefers-reduced-motion: reduce){.rb,.rs{animation:none}.rs{opacity:0}}
 .spin{animation:hs 1.4s linear infinite}@keyframes hs{to{transform:rotate(360deg)}}
-.uw{animation:uw 7s linear infinite}@keyframes uw{from{transform:translateX(-50%)}to{transform:translateX(0)}}
+.uw{opacity:.25;animation:uw 7s linear infinite}@keyframes uw{0%,100%{opacity:0}50%{opacity:.5}}
 @media (prefers-reduced-motion: reduce){.spin,.uw{animation:none}}`
 
 type Lim = (HudLimit & { isReset: boolean }) | undefined
 
 /** The HUD as one SVG `W` px wide: its markup, height and what it says. */
-export function hudSvg(p: HudProps, W: number, open: boolean): { svg: string; height: number; alt: string } {
+export function hudSvg(p: HudProps, W: number, open: boolean): { svg: string; height: number; alt: string; swaps?: boolean } {
   const words = WORDS[p.lang] ?? WORDS.en
   const now = p.now
   const limits = p.limits.map(l => (l.resetsAt !== null && l.resetsAt <= now ? { ...l, percent: 0, resetsAt: null, isReset: true } : { ...l, isReset: false }))
@@ -38,7 +39,7 @@ export function hudSvg(p: HudProps, W: number, open: boolean): { svg: string; he
   const alert = [ctxP ?? 0, ...limits.map(l => l.percent)].some(v => v >= 90)
   const cost = p.chat?.costUsd != null ? `$${p.chat.costUsd.toFixed(2)}` : '$—'
   // Over the budget (/crabhud budget) the cost turns amber.
-  const costLook = (cls = '') => (overBudget(p) ? { cls: cls || undefined, bold: true, fill: AMBER } : { cls: `t${cls ? ' ' + cls : ''}`, bold: true })
+  const costLook = () => (overBudget(p) ? { bold: true, fill: AMBER } : { cls: 't', bold: true })
   const ultra = p.ultracode
   // The app's picker sets Ultracode on top of Extra: then it reads just "Ultracode".
   const level = ultra && (p.effort === 'xhigh' || p.effort === null) ? null : p.effort
@@ -106,19 +107,20 @@ export function hudSvg(p: HudProps, W: number, open: boolean): { svg: string; he
     const speed = p.working ? 1.3 : 3.2
     const arc = len > 0.5
       ? `<circle class="rb" cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="${stroke}" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="${len.toFixed(2)} ${C.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"/>
-<style>.rs${id}{animation:rs${id} ${speed}s linear infinite}@keyframes rs${id}{from{stroke-dashoffset:0}to{stroke-dashoffset:${(-Math.max(0, len - 1.6)).toFixed(2)}}}</style>
-<circle class="rg rs rs${id}" cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-opacity=".75" stroke-dasharray="1.6 ${C.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"/>`
+<style>.rs${id}{transform-origin:${cx}px ${cy}px;animation:rs${id} ${speed}s linear infinite}@keyframes rs${id}{to{transform:rotate(${((Math.max(0, len - 1.6) / C) * 360).toFixed(1)}deg)}}</style>
+<g transform="rotate(-90 ${cx} ${cy})"><circle class="rg rs rs${id}" cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-opacity=".75" stroke-dasharray="1.6 ${C.toFixed(2)}"/></g>`
       : ''
     return `${defs}<circle class="rt" cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke-width="2.6"/>${arc}`
   }
-  // Ultracode's wave: a dot grid behind everything, lit by a band of light that drifts across.
+  // Ultracode's wave: a dot grid behind everything, lit by a band of light that drifts
+  // across. Strips of the grid brighten and fade in turn, each a little after the one
+  // before: moving the light itself, through a mask, would have the page paint it.
   const wave = (H: number) => {
     if (!ultra) return ''
     const id = uid()
-    return `<defs><pattern id="d${id}" width="6" height="6" patternUnits="userSpaceOnUse"><rect x="2" y="2" width="1.6" height="1.6" fill="${PURPLE}"/></pattern>
-<linearGradient id="l${id}" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset=".25" stop-color="#fff" stop-opacity=".9"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset=".75" stop-color="#fff" stop-opacity=".9"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
-<mask id="m${id}"><rect class="uw" width="${W * 2}" height="${H}" fill="url(#l${id})"/></mask></defs>
-<rect width="${W}" height="${H}" fill="url(#d${id})" mask="url(#m${id})" opacity=".55"/>`
+    const sw = Math.max(1, Math.ceil(W / 32 / 6)) * 6
+    const strips = Array.from({ length: Math.ceil(W / sw) }, (_, i) => `<rect class="uw" x="${i * sw}" width="${sw}" height="${H}" fill="url(#d${id})" style="animation-delay:${(((i * sw) / W) * 7 - 7).toFixed(2)}s"/>`)
+    return `<defs><pattern id="d${id}" width="6" height="6" patternUnits="userSpaceOnUse"><rect x="2" y="2" width="1.6" height="1.6" fill="${PURPLE}"/></pattern></defs>${strips.join('')}`
   }
   // How fast a window fills (+N%/h for 5h, +N%/day for 7d), and when it runs
   // out at that pace, only when that comes before its reset.
@@ -171,16 +173,14 @@ export function hudSvg(p: HudProps, W: number, open: boolean): { svg: string; he
       sep()
       mini('7d', week?.percent ?? null, GREEN, left(week, true), week)
       sep()
-      // No room for the resets: the cost takes turns with the 5-hour reset, ten seconds each,
-      // in step across redraws (a negative delay by the clock).
+      // No room for the resets: the cost takes turns with the 5-hour reset, ten seconds each
+      // (`swaps` asks for a redraw at that pace).
       const swap = !resets && five?.resetsAt != null ? `5h ↻ ${left(five, true)}` : ''
       if (swap) {
-        const delay = -(now % (SWAP_MS * 2))
-        parts.push(`<style>.ca{animation:ca ${SWAP_MS * 2}ms steps(1) ${delay}ms infinite}.cb{animation:cb ${SWAP_MS * 2}ms steps(1) ${delay}ms infinite}@keyframes ca{50%{opacity:0}}@keyframes cb{0%{opacity:0}50%{opacity:1}}@media (prefers-reduced-motion: reduce){.ca{animation:none}.cb{animation:none;opacity:0}}</style>`)
-        parts.push(T(x, y, cost, costLook('ca')), T(x, y, swap, { cls: 'm cb' }))
+        parts.push(Math.floor(now / SWAP_MS) % 2 === 0 ? T(x, y, cost, costLook()) : T(x, y, swap, { cls: 'm' }))
         x += Math.max(textWidth(cost, 12.5, true), textWidth(swap, 12.5)) + 7
       } else put(cost, costLook())
-      return { parts, width: x - 7 }
+      return { parts, width: x - 7, swaps: !!swap }
     }
     let best = layout(false, false, false)
     if (best.width > W) best = layout(false, false, false, false)
@@ -199,7 +199,7 @@ export function hudSvg(p: HudProps, W: number, open: boolean): { svg: string; he
       `7d ${pctText(week?.percent ?? null)}${left(week, true) ? ` ↻ ${left(week, true)}` : ''}${rateText(week) ? ` ${rateText(week)}` : ''}${runsOut(week, true) ? ` (${runsOut(week, true)})` : ''}`,
       cost,
     ].join(' · ')
-    return { svg: svg(H, best.parts.join('')), height: H, alt }
+    return { svg: svg(H, best.parts.join('')), height: H, alt, swaps: best.swaps }
   }
 
   // Open: a row per reading, every bar on the same columns.
@@ -241,7 +241,8 @@ export function hudSvg(p: HudProps, W: number, open: boolean): { svg: string; he
     textWidth(ctxDetail, 12.5),
     ...[five, week, ...others].map(l => textWidth(limitDetail(l), 12.5) + (runsOut(l, false) ? textWidth(` · ${runsOut(l, false)}`, 12.5, true) : 0)),
   )
-  const DW = Math.round(Math.min(W * 0.46, Math.max(120, Math.min(210, W * 0.28), need + 8)))
+  // In steps of 16 px: a digit more or less in a line does not move the bars.
+  const DW = Math.min(Math.round(W * 0.46), Math.ceil(Math.max(120, Math.min(210, W * 0.28), need + 8) / 16) * 16)
   const BW = Math.max(60, W - BX - DW - 14)
   row(1, words.context, ctxP, PURPLE, ctxDetail)
   row(2, words.fiveHour, five?.percent ?? null, GREEN, limitDetail(five), runsOut(five, false))

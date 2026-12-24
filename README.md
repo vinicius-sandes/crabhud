@@ -221,7 +221,7 @@ To skip the question, for example when you set up a machine from a script, set t
 
 ## Cost
 
-The HUD never calls the model and adds nothing to what is sent to Claude, so it spends no tokens and doesn't touch your limits. It uses a little of your own machine: a file check every quarter second (the chat's settings and the shared limits), a local usage read every second, redraws while Claude works or Ultracode is on, and, in the desktop app, a redraw every 30 seconds for the reset countdowns. The animations run inside the drawing itself.
+The HUD never calls the model and adds nothing to what is sent to Claude, so it spends no tokens and doesn't touch your limits. It uses a little of your own machine: a file check every quarter second (the chat's settings and the shared limits), a local usage read every second, redraws while Claude works or Ultracode is on, and, in the desktop app, a redraw every 30 seconds for the reset countdowns (every 10 in a narrow window, where the cost and the reset take turns). In the desktop app, each thing that moves (the crabs, the light on a bar) has a small frame of its own over a still picture, so the animations don't make the app draw the whole chat again. While subagents work, their numbers reach the panel together, every 5 seconds.
 
 ## Privacy
 
