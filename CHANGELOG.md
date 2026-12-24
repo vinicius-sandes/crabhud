@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.3.2 (2026-12-24)
+
+- crabhud weighs much less on the desktop app, above all in long chats with subagents at work. Every animated drawing in the band, the HUD and the agents panel was one moving picture, and the app laid out and painted the whole chat again for each of its frames; the longer the chat, the slower everything got. Now each drawing is a still picture with its words and numbers, and only what moves sits over it, in small frames of their own (`hooks/layers.ts`).
+- While subagents work, their context, tokens and cost reach the panel together, every 5 seconds, instead of on each response. An agent that ends shows its final numbers at once.
+- A subagent's step redraws only its own card, and the walking crab goes on through redraws instead of being loaded anew.
+- Ultracode's wave is now a light that brightens and fades across the dots, and in a narrow window the cost and the 5-hour reset take turns by the clock. Both look about the same as before.
+- The expanded HUD's bars can be up to 16 px shorter: the column beside them grows in steps, so a digit more or less no longer moves them.
+
 ## 3.3.1 (2026-11-25)
 
 - The `/crabhud style` picker shows again in the desktop app, on Mac and Windows. In 3.3.0 it drew all its cards at once, about 345,000 characters in one pane, and the app left the pane blank ("crabhud has not drawn in this pane") without an error anywhere. It now opens on one tab at a time: Bar, Background, Colors or Blur, each under 130,000 characters (164,000 is the most known to draw).

@@ -77,7 +77,8 @@ const r1 = (v: number) => Math.round(v * 10) / 10
 /**
  * The classes the bars use: the track (bk, its border bkb), what is still empty
  * (be, bes), the step marks (btk), the twinkle (bt0-bt3) and a live head's pulse
- * (bpu), prefixed so they keep clear of the panel's own classes. Goes in the drawing's <style> once.
+ * (bpu), what rolls or sweeps (bmv, bsw), and what stays above it (tg); layers.ts
+ * goes by these names. Prefixed so they keep clear of the panel's own classes. Goes in the drawing's <style> once.
  */
 export const BAR_CSS = `.bk{fill:#f7f6f2}.bkb{stroke:#d9d7d0}.be{fill:#d6d4cd}.bes{stroke:#c9c7c0}.btk{fill:#c4c2bb}.bgl{stroke:rgba(0,0,0,.15)}.bgh{fill:#fff;opacity:0}.bnc{opacity:.3}
 @media (prefers-color-scheme: dark){.bk{fill:#2c2c2c}.bkb{stroke:none}.be{fill:#454542}.bes{stroke:#5a5a56}.btk{fill:#5a5a5a}.bgl{stroke:rgba(255,255,255,.19)}.bgh{opacity:.07}.bnc{opacity:.75}}
@@ -132,7 +133,9 @@ export function barSvg(b: BarSvgInput): string {
   const fillRuns = (y = 0, ph = h, extra = '') => runs(fillW, b.colorAt, w).map(r => `<rect x="${r.x}" y="${y}" width="${r.w}" height="${ph}" fill="${r.c}"${extra}/>`).join('')
   const head = b.head ?? b.colorAt(Math.max(0, p / 100 - 0.001))
   const live = b.live && p < 100
-  const pulse = live ? ' class="bpu"' : ''
+  // Under a tag that ends where the fill does, a small head is out of sight: no pulse there.
+  const isHidden = !!b.label && !b.tagFloor && (style === 'classic' || style === 'stairs' || style === 'spark' || style === 'dots')
+  const pulse = live && !isHidden ? ' class="bpu"' : ''
   const rounded = style !== 'classic' && style !== 'stairs'
   const out: string[] = []
   let ticks = ''
@@ -237,7 +240,7 @@ export function barSvg(b: BarSvgInput): string {
           h,
           fillRuns() +
             (p < 100
-              ? `${roll('b', 2.6, true)}<g${live ? ` class="wvb${uid}"` : ''}><path class="bk" opacity=".55" d="${surface(lambda / 2)}" transform="translate(0 ${r1(A * 0.8)})"/></g>${roll('f', 1.7, false)}<g${live ? ` class="wvf${uid}"` : ''}><path class="bk" d="${surface(0)}"/></g>`
+              ? `${roll('b', 2.6, true)}<g${live ? ` class="bmv wvb${uid}"` : ''}><path class="bk" opacity=".55" d="${surface(lambda / 2)}" transform="translate(0 ${r1(A * 0.8)})"/></g>${roll('f', 1.7, false)}<g${live ? ` class="bmv wvf${uid}"` : ''}><path class="bk" d="${surface(0)}"/></g>`
               : ''),
         ),
       )
@@ -249,7 +252,7 @@ export function barSvg(b: BarSvgInput): string {
       const P = h >= 12 ? 8 : 6
       const hatch = `<defs><pattern id="s${uid}" width="${P}" height="${P}" patternUnits="userSpaceOnUse"><path d="M0 ${P}L${P} 0M${-P / 4} ${P / 4}L${P / 4} ${-P / 4}M${(P * 3) / 4} ${(P * 5) / 4}L${(P * 5) / 4} ${(P * 3) / 4}" stroke="#fff" stroke-width="${r1(P * 0.3)}" stroke-opacity=".3"/></pattern></defs>`
       const roll = live ? motion(`st${uid}`, `from{transform:translateX(${-P}px)}to{transform:translateX(0)}`, '0.9s linear infinite') : ''
-      out.push(hatch + pill(0, h, `${fillRuns()}${roll}<rect${live ? ` class="st${uid}"` : ''} x="${-P}" width="${fillW + P * 2}" height="${h}" fill="url(#s${uid})"/>`))
+      out.push(hatch + pill(0, h, `${fillRuns()}${roll}<rect${live ? ` class="bmv st${uid}"` : ''} x="${-P}" width="${fillW + P * 2}" height="${h}" fill="url(#s${uid})"/>`))
       ticks = stepTicks(b.steps, w, fillW + 4, h)
       break
     }
@@ -361,21 +364,27 @@ export function barSvg(b: BarSvgInput): string {
       const cols = Math.floor(fillW / C)
       const rows = Math.max(1, Math.floor(h / C))
       const oy = (h - rows * C) / 2
-      const px: string[] = []
+      // Four groups twinkle, each on its own time: a light each would be over a thousand on a wide bar.
+      const px = [0, 1, 2, 3].map(() => new Map<string, string[]>())
       for (let c = 0; c < cols; c++) {
         const density = 0.35 + 0.6 * Math.pow(c / Math.max(1, cols), 1.2)
         const color = b.colorAt((c * C) / w)
         for (let r = 0; r < rows; r++)
-          if (noise(c + b.x, r) < density)
-            px.push(`<rect class="bt${Math.floor(noise(r, c + b.x) * 4)}" x="${r1(c * C + 0.6)}" y="${r1(r * C + oy + 0.4)}" width="${D}" height="${D}" fill="${color}"/>`)
+          if (noise(c + b.x, r) < density) {
+            const of = px[Math.floor(noise(r, c + b.x) * 4)]
+            const dots = of?.get(color) ?? []
+            dots.push(`M${r1(c * C + 0.6)} ${r1(r * C + oy + 0.4)}h${D}v${D}h-${D}z`)
+            of?.set(color, dots)
+          }
       }
-      out.push(pill(0, h, px.join('')))
+      out.push(pill(0, h, px.map((of, i) => (of.size ? `<g class="bt${i}">${[...of].map(([c, dots]) => `<path d="${dots.join('')}" fill="${c}"/>`).join('')}</g>` : '')).join('')))
       if (fillW > 0 && !b.label) out.push(`<rect x="${Math.max(0, fillW - 3)}" width="3" height="${h}" rx="1.5" fill="${head}"/>`)
       ticks = stepTicks(b.steps, w, fillW + 4, h)
     }
   }
 
   const gaps = style === 'segments' || style === 'dots' || style === 'stairs' || style === 'neon' ? [] : (b.gaps ?? []).map(f => `<rect class="bk" x="${Math.round(w * f) - 1}" width="2.5" height="${h}"/>`)
+  const above = (inner: string) => (inner ? `<g class="tg">${inner}</g>` : '')
   let tag = ''
   if (b.label) {
     const size = h >= 14 ? 11 : 10
@@ -396,12 +405,13 @@ export function barSvg(b: BarSvgInput): string {
     // The tag glides from where it was; a negative delay by the step's age keeps a redraw mid-glide from starting it over.
     if (glide && b.from)
       tag = `<style>@keyframes bg${uid}{from{transform:translateX(${fromTx - tx}px)}}.bg${uid}{animation:bg${uid} ${GLIDE_MS}ms cubic-bezier(.22,1,.36,1) both;animation-delay:-${Math.round(b.from.age)}ms}@media (prefers-reduced-motion: reduce){.bg${uid}{animation:none}}</style><g class="bg${uid}">${tag}</g>`
+    else tag = above(tag)
   }
   // Pixel and solid sit in the rounded track; the others draw their own empties.
   const tracked = style === 'pixel' || style === 'solid' || style === 'wave' || style === 'stripes' || style === 'glass'
   const rim = style === 'glass' ? 'bgl' : 'bkb'
   const clip = rounded ? `<defs><clipPath id="c${uid}"><rect width="${w}" height="${h}" rx="${h / 2}"/></clipPath></defs>` : ''
-  return `<g transform="translate(${b.x},${b.y})">${clip}${tracked ? `<rect class="bk" width="${w}" height="${h}" rx="${h / 2}"/>` : ''}<g${rounded ? ` clip-path="url(#c${uid})"` : ''}>${out.join('')}${ticks}${gaps.join('')}</g>${tracked ? `<rect class="${rim}" x=".5" y=".5" width="${w - 1}" height="${h - 1}" rx="${(h - 1) / 2}" fill="none"/>` : ''}${tag}</g>`
+  return `<g transform="translate(${b.x},${b.y})">${clip}${tracked ? `<rect class="bk" width="${w}" height="${h}" rx="${h / 2}"/>` : ''}<g${rounded ? ` clip-path="url(#c${uid})"` : ''}>${out.join('')}${ticks}${above(gaps.join(''))}</g>${tracked ? `<rect class="${rim}" x=".5" y=".5" width="${w - 1}" height="${h - 1}" rx="${(h - 1) / 2}" fill="none"/>` : ''}${tag}</g>`
 }
 
 // The fill as runs of one colour, 2px at a time, so a group's or a theme's colours follow along.

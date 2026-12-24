@@ -174,6 +174,8 @@ declare module 'claude-code' {
       agents: AgentRun[]
       panel: Panel
       now: number
+      /** The agents panel's own, slower clock in the app. */
+      paneNow: number
       activity: Activity | null
       waiting: Waiting | null
       /** Sounds on (`/crabhud sound on`); off by default. */

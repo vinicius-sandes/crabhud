@@ -6,6 +6,7 @@ import { autoThumb, blurWindow } from './picker-art'
 import { BAR_CSS, GLIDE_MS, STYLE_HINTS, STYLE_NAMES, STYLES, asStyle, barCells, barSvg, mergeCells } from './bar-styles'
 import type { Cell } from './bar-styles'
 import { hudSvg } from './hud-svg'
+import { layers } from './layers'
 import { CYCLE, CYCLE_S, WORDS, pace } from './hud-words'
 import { NO_PORTRAITS, mergePortraits, portraitFor, readPortraits } from './portraits'
 import type { PortraitSet } from './portraits'
@@ -33,6 +34,10 @@ const panel = atom({ plugin: 'crabhud', key: 'panel' } as const, {
   autoOpenedFor: '',
 })
 const now = atom({ plugin: 'crabhud', key: 'now' } as const, 0)
+// The agents panel's own clock in the app: slower, and a subagent's step does not move it,
+// so a redraw touches only the cards that changed.
+const paneNow = atom({ plugin: 'crabhud', key: 'paneNow' } as const, 0)
+const PANE_TICK_S = 5
 // The main agent's tool in flight, for the crab's mood; null between tools.
 const activity = atom({ plugin: 'crabhud', key: 'activity' } as const, null)
 // Claude waiting on the person (a permission, its own question); null otherwise.
@@ -121,9 +126,9 @@ async function startWaiting($: EngineInterface, w: Waiting) {
   if (before === null) await chime($, 'wait')
 }
 
-// The scene the walking crab plays (see walkSvg), so a redraw picks the walk up
-// where it was and the next scene starts from where this one left the crab.
-let walk: Walk | null = null
+// The scene the walking crab plays on each surface (see walkSvg), so a redraw keeps the
+// walk going and the next scene starts from where this one left the crab.
+const walks: Record<string, Walk | null> = {}
 
 const TOOL = 'mcp__crabhud__progress'
 const STEP_TOOL = 'mcp__crabhud__step'
@@ -430,6 +435,36 @@ const fitText = (s: string, size: number, maxW: number): string => {
 const GROUP_PALETTE = ['#3B7FF5', '#A259E6', '#F08C2E', '#D9649B', '#3FA7B5']
 const groupColor = (name: string, i: number): string => portraits.groups[name.toLowerCase()] ?? GROUP_PALETTE[i % GROUP_PALETTE.length] ?? ACCENT
 
+// A drawing in the app: its still picture, which carries the words, and a frame for each
+// thing that moves, all on the same coordinates (see layers.ts for why). An empty picture
+// over the frames takes the clicks, so none lands in a frame and takes the keyboard
+// away from the prompt. `fixed` gives the picture its size, as the panel's cards have;
+// without it the picture shrinks to the room left.
+const drawing = (ui: any, key: string, src: string, alt: string, W: number, H: number, fixed = false): RenderElement => {
+  const { Box, Svg } = ui
+  const { still, under, over } = layers(src)
+  const size = fixed ? { width: W, height: H } : {}
+  const picture = <Svg key={key} source={still} alt={alt} {...size} />
+  if (!under.length && !over.length) return picture
+  const empty = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}"/>`
+  const placed = (name: string, el: RenderElement) => (
+    <Box key={`${key}-${name}`} position="absolute" top={0} left={0} right={0}>
+      {el}
+    </Box>
+  )
+  // No words in a frame's alt: with any prop changed the app would load it anew.
+  const frames = (name: string, sources: string[]) => sources.map((source, i) => placed(`${name}${i}`, <Svg source={source} alt="" isInteractive width={W} height={H} />))
+  return (
+    <Box key={`${key}-layers`} flexShrink={1} minWidth={0}>
+      {under.length ? <Svg source={empty} alt="" {...size} /> : picture}
+      {frames('under', under)}
+      {under.length ? placed('words', picture) : null}
+      {frames('over', over)}
+      {placed('guard', <Svg source={empty} alt="" {...size} />)}
+    </Box>
+  )
+}
+
 // The row is taller when the bar carries the groups' names under it.
 const named = (f: Flow): boolean => f.groups.some(g => g.name)
 const rowHeight = (f: Flow): number => (named(f) ? 40 : H)
@@ -543,7 +578,7 @@ ${BAR_CSS}
 </style>
 ${bar}
 ${names.join('')}
-${CRAB_CSS}${party !== undefined ? `<g class="jp">${crab(W - CRAB_W + 1, 0, 'm-' + mood, false, true, BAND_CRAB)}</g>${partySvg(W - CRAB_W / 2, Math.round(H / 2 - 2), party, [...spans.map(sp => groupColor(sp.name, spans.indexOf(sp))), DONE, '#F2C14E', '#E46FB0'])}` : crab(W - CRAB_W + 1, 0, 'm-' + mood, false, true, BAND_CRAB)}
+${CRAB_CSS}${party !== undefined ? `<g class="jp">${crab(W - CRAB_W + 1, 0, 'm-' + mood, false, false, BAND_CRAB)}</g>${partySvg(W - CRAB_W / 2, Math.round(H / 2 - 2), party, [...spans.map(sp => groupColor(sp.name, spans.indexOf(sp))), DONE, '#F2C14E', '#E46FB0'])}` : crab(W - CRAB_W + 1, 0, 'm-' + mood, false, true, BAND_CRAB)}
 </svg>`
 }
 
@@ -569,9 +604,9 @@ ${CRAB_CSS}${crab(0, 0, 'm-' + mood, false, true, BAND_CRAB)}
 
 // No flow running and Claude at work: the text stays at the left and the crab
 // walks sideways through the free part of the row, stops to do what Claude is
-// doing, and walks on. One loop of WALK_S seconds; the scene's age sets a
-// negative delay, so a redraw picks the loop up where it was instead of
-// starting it over. Asleep, the crab keeps still (moodSvg).
+// doing, and walks on. One loop of WALK_S seconds. The drawing of a scene is the
+// same for as long as the scene lasts: the app keeps its frame, and the loop goes
+// on, through the redraws. Asleep, the crab keeps still (moodSvg).
 const WALK_S = 16
 // The loop: where each stretch ends (share of the loop) and at which stop. Its
 // first stretch walks from stop 0 to stop 1.
@@ -649,7 +684,8 @@ const walkLayout = (W: number, text: string, note: string) => {
   const tail = rest.length && left > 30 ? ' · ' + fitText(rest.join(' · '), 13, Math.min(left, Math.max(40, W * 0.45))) : ''
   const lo = Math.round(textWidth(head + tail, 13) * 1.04 + 26)
   // The note only when the row has room for it and for the walk.
-  const noteW = note ? Math.round(textWidth(note, 11.5)) + 12 : 0
+  // Its slot grows in steps, so the ticking seconds do not change the path.
+  const noteW = note ? Math.ceil((textWidth(note, 11.5) + 12) / 24) * 24 : 0
   const side = noteW && W - noteW - CRAB_W - lo > 80 ? note : ''
   const hi = W - CRAB_W - 2 - (side ? noteW : 0)
   return { head, tail, side, lo, hi }
@@ -682,27 +718,32 @@ const nextWalk = (prev: Walk | null, W: number, mood: Mood, text: string, note: 
 // The crab standing still at `x` (in the bar's corner): the next walk sets off from there.
 const parked = (x: number, W: number, t: number): Walk => ({ mood: 'sleep', at: t, lo: x, hi: x, W, xs: [x, x, x], from: x, run: 0, fresh: false })
 
-const walkSvg = (W: number, w: Walk, text: string, t: number, note = ''): string => {
+const walkSvg = (W: number, w: Walk, text: string, note = ''): string => {
   const { mood, xs } = w
-  const { head, tail, side, lo } = walkLayout(W, text, note)
-  const age = Math.max(0, t - w.at)
-  const at = (pct: number, i: number) => `${pct * 100}%{transform:translateX(${xs[i] ?? lo}px)}`
-  const key = LOOP.map(([pct, i]) => at(pct, i)).join('')
-  const loopDelay = -((loopMs(w, age) / 1000) % WALK_S)
+  const { head, tail, side } = walkLayout(W, text, note)
+  const { lo } = w
+  // The path told from stop 1, where a run ends: the loop waits there while the crab runs in.
+  const [, first] = LOOP
+  const from1 = first?.[0] ?? 0
+  const path = [...LOOP.slice(1).map(([pct, i]) => [pct - from1, i] as const), [1, first?.[1] ?? 1] as const]
+  const key = path.map(([pct, i]) => `${+(pct * 100).toFixed(2)}%{transform:translateX(${xs[i] ?? lo}px)}`).join('')
+  const loopDelay = -((loopMs(w, 0) / 1000) % WALK_S)
   const loop = (name: string, timing: string) => `${name} ${WALK_S}s ${timing} ${loopDelay.toFixed(2)}s infinite both`
-  // Running from where it stood: listed last, the run wins over the loop while it lasts,
-  // and the loop, in its first stretch meanwhile, has the legs walking.
-  const running = age < w.run
+  // Running from where it stood: a group around the path takes the way left to stop 1, down to
+  // none. Never both on one element: two animations of one property there keep the page's
+  // main thread busy for good, even once the run is over. The legs' loop is in its first
+  // stretch meanwhile, so they walk.
+  const running = w.run > 0
   const x1 = xs[1] ?? lo
-  const css = `<style>.mv{animation:${loop('mv', 'ease-in-out')}${running ? `,rn ${w.run}ms ease-in-out ${-Math.round(age)}ms` : ''}}@keyframes mv{${key}}
-${running ? `@keyframes rn{from{transform:translateX(${Math.round(w.from)}px)}to{transform:translateX(${x1}px)}}
-.sr{animation:sro ${w.run}ms steps(1) ${-Math.round(age)}ms both}.si{animation:sri ${w.run}ms steps(1) ${-Math.round(age)}ms both}@keyframes sro{from{opacity:1}to{opacity:0}}@keyframes sri{from{opacity:0}to{opacity:1}}` : '.sr{opacity:0}'}
+  const css = `<style>.mv{animation:mv ${WALK_S}s ease-in-out ${w.run}ms infinite both}@keyframes mv{${key}}
+${running ? `.rn{animation:rn ${w.run}ms ease-in-out both}@keyframes rn{from{transform:translateX(${Math.round(w.from) - x1}px)}to{transform:translateX(0px)}}
+.sr{animation:sro ${w.run}ms steps(1) both}.si{animation:sri ${w.run}ms steps(1) both}@keyframes sro{from{opacity:1}to{opacity:0}}@keyframes sri{from{opacity:0}to{opacity:1}}` : '.sr{opacity:0}'}
 ${w.still
     ? // Kept still: it walks only while it runs to its place, then stands at its task.
-      running ? `.wk{animation:sro ${w.run}ms steps(1) ${-Math.round(age)}ms both}.st{animation:sri ${w.run}ms steps(1) ${-Math.round(age)}ms both}` : '.wk{opacity:0}'
+      running ? `.wk{animation:sro ${w.run}ms steps(1) both}.st{animation:sri ${w.run}ms steps(1) both}` : '.wk{opacity:0}'
     : `.wk{animation:${loop('wk', 'steps(1)')}}.st{animation:${loop('sto', 'steps(1)')}}`}
 @keyframes wk{0%{opacity:1}14%{opacity:0}50%{opacity:1}62%{opacity:0}86%{opacity:1}}@keyframes sto{0%{opacity:0}14%{opacity:1}50%{opacity:0}62%{opacity:1}86%{opacity:0}}
-${w.fresh ? `.cin{animation:cin ${COSTUME_MS}ms ease-out ${-Math.round(age)}ms both}@keyframes cin{from{opacity:0}}` : ''}
+${w.fresh ? `.cin{animation:cin ${COSTUME_MS}ms ease-out both}@keyframes cin{from{opacity:0}}` : ''}
 /* walking: the same costume, its props still and only the legs stepping */
 .walk .la{animation:st .25s steps(1) infinite}.walk .lb{animation:st .25s steps(1) infinite -.125s}.walk .bd{animation:bob .25s steps(1) infinite -.06s}.walk g{transform-box:fill-box}
 /* the smoke behind it: one trail per stretch of the walk, shown only on that stretch */
@@ -713,7 +754,7 @@ ${w.fresh ? `.cin{animation:cin ${COSTUME_MS}ms ease-out ${-Math.round(age)}ms b
 .pr .pf{animation-name:pfr}.pl .pf{animation-name:pfl}
 @keyframes pfr{from{transform:translate(0,0) scale(.6);opacity:1}to{transform:translate(-14px,-5px) scale(1.8);opacity:0}}
 @keyframes pfl{from{transform:translate(0,0) scale(.6);opacity:1}to{transform:translate(14px,-5px) scale(1.8);opacity:0}}
-@media (prefers-reduced-motion: reduce){.mv,.wk,.st,.cin,.walk .la,.walk .lb,.walk .bd{animation:none}.wk,.sm0,.sm1,.sm2,.sr{opacity:0}}</style>`
+@media (prefers-reduced-motion: reduce){.rn,.mv,.wk,.st,.cin,.walk .la,.walk .lb,.walk .bd{animation:none}.wk,.sm0,.sm1,.sm2,.sr{opacity:0}}</style>`
   const costume = 'm-' + mood
   // Walking it wears what it wears when it stops, so nothing comes off on the way.
   const walking = crab(0, 0, costume, false, false, BAND_CRAB).replace(`class="c-${costume}"`, `class="c-${costume} walk"`)
@@ -732,7 +773,7 @@ ${w.fresh ? `.cin{animation:cin ${COSTUME_MS}ms ease-out ${-Math.round(age)}ms b
 <style>.t{fill:#1f1f1f}.m{fill:#6f6d67}@media (prefers-color-scheme: dark){.t{fill:#ececec}.m{fill:#9a9a9a}}</style>${CRAB_CSS}${css}
 <text x="0" y="${H / 2 + 4.5}" font-family="${FONT}" font-size="13"><tspan class="t" font-weight="600">${xml(head)}</tspan><tspan class="m">${xml(tail)}</tspan></text>
 ${side ? `<text class="m" x="${W}" y="${H / 2 + 4}" text-anchor="end" font-family="${FONT}" font-size="11.5" font-variant-numeric="tabular-nums">${xml(side)}</text>` : ''}
-<g class="mv">${smoke}<g class="cin"><g class="wk">${walking}</g><g class="st">${crab(0, 0, costume, false, true, BAND_CRAB)}</g></g></g></svg>`
+<g class="rn"><g class="mv">${smoke}<g class="cin"><g class="wk">${walking}</g><g class="st">${crab(0, 0, costume, false, true, BAND_CRAB)}</g></g></g></g></svg>`
 }
 
 // Claude waiting on the person (a permission, a question): the row turns
@@ -937,9 +978,9 @@ const magnifier = (f: Fill): void => {
   f(23, 17, 4, 4, CLAY)
 }
 
-// Pure CSS, run by the compositor: no redraws. Periods divide one second, so the
-// once-a-second redraw of a running row restarts them in phase. Every crab walks;
-// each costume adds its prop's own motion on top.
+// Pure CSS, transforms and opacities only: in a frame of its own (layers.ts) a crab
+// moves without the page's help. Every crab walks; each costume adds its prop's own
+// motion on top.
 const CRAB_CSS = `<style>
 .run .la{animation:st .5s steps(1) infinite}.run .lb{animation:st .5s steps(1) infinite -.25s}
 .run .bd{animation:bob .5s steps(1) infinite -.125s}
@@ -1131,21 +1172,26 @@ const CRAB_SCALE = 1.1
 // Body and props nest inside `bd` so a prop rides the bob and adds its own motion;
 // legs stay outside it and step on their own.
 const crab = (x: number, y: number, costume: string, dim = false, isWalking = false, scale = CRAB_SCALE): string => {
-  const groups = new Map<string, string[]>([['bd', []]])
+  // Neighbours of one colour on a row are one rect: a costume is mostly runs, and the app reads every drawing whole.
+  const groups = new Map<string, { x: number; y: number; w: number; h: number; c: string }[]>([['bd', []]])
   const f: Fill = (cx, cy, w, h, c, cls = 'bd') => {
-    if (!groups.has(cls)) groups.set(cls, [])
-    groups.get(cls)?.push(`<rect x="${cx}" y="${cy}" width="${w}" height="${h}" fill="${c}"/>`)
+    const of = groups.get(cls) ?? []
+    groups.set(cls, of)
+    const last = of[of.length - 1]
+    if (last && last.c === c && last.y === cy && last.h === h && last.x + last.w === cx) last.w += w
+    else of.push({ x: cx, y: cy, w, h, c })
   }
+  const rects = (cls: string) => (groups.get(cls) ?? []).map(r => `<rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="${r.c}"/>`).join('')
   const own = portraits.portraits[costume]
   const draw =
     COSTUMES[costume] ??
     (own ? (g: Fill, t: string) => own.pixels.forEach(([px, py, w, h, c, cls]) => g(px, py, w, h, c === 'role' ? t : c, cls)) : (g: Fill) => crabBody(g))
   draw(f, colorOf(costume))
-  const group = (cls: string) => `<g class="${cls}">${(groups.get(cls) ?? []).join('')}</g>`
+  const group = (cls: string) => `<g class="${cls}">${rects(cls)}</g>`
   const isFront = (k: string) => k.split(' ').includes('fr')
   const props = [...groups.keys()].filter(k => k !== 'bd' && k !== 'la' && k !== 'lb' && !isFront(k))
   const front = [...groups.keys()].filter(isFront)
-  const body = `<g class="bd">${(groups.get('bd') ?? []).join('')}${props.map(group).join('')}</g>`
+  const body = `<g class="bd">${rects('bd')}${props.map(group).join('')}</g>`
   // The legs go first, so a coat or an apron hangs over them.
   return `<g transform="translate(${x},${y}) scale(${scale})" opacity="${dim ? 0.45 : 1}" shape-rendering="crispEdges"><g class="c-${costume}${isWalking ? ' run' : ''}">${group('la')}${group('lb')}${body}${front.map(group).join('')}</g></g>`
 }
@@ -1355,6 +1401,7 @@ async function togglePane($: EngineInterface): Promise<boolean> {
   }
   const at = await $.clock.now()
   await update($, now, () => at)
+  await update($, paneNow, () => at)
   await openPane($)
   return true
 }
@@ -1455,6 +1502,7 @@ async function progressStart($: EngineInterface, options: Parameters<Register>[1
   if (!(await $.ui.panes()).some(p => p.id === PANE)) void openPane($)
 
   // Ticks the running agents' clocks and the main turn's; quiet when nothing runs.
+  let second = 0
   $.clock.every(1000, () => {
     void (async () => {
       const list = await read($, agents)
@@ -1462,8 +1510,36 @@ async function progressStart($: EngineInterface, options: Parameters<Register>[1
       if (!list.some(a => a.status === 'running') && !(turn && turn.endedAt === undefined)) return
       const at = await $.clock.now()
       await update($, now, () => at)
+      if (++second % PANE_TICK_S === 0) {
+        await showSteps($)
+        await update($, paneNow, () => at)
+      }
     })()
   })
+}
+
+// The responses each running subagent got since the panel last showed them. Every write
+// to `agents` draws the band and the whole panel again, and many subagents at work land
+// a few responses a second: their numbers wait here for the panel's clock.
+type Landed = Pick<AgentRun, 'model' | 'effort' | 'contextTokens' | 'contextMax' | 'tokens' | 'costUsd' | 'steps'>
+const landed = new Map<string, Landed>()
+
+/** Takes what waits for one subagent. Always before the write: what lands meanwhile waits anew. */
+const takeLanded = (agentId: string): Landed | undefined => {
+  const l = landed.get(agentId)
+  landed.delete(agentId)
+  return l
+}
+
+/** The run with what landed for it: tokens, cost and steps add up, the rest is the latest. */
+const withLanded = (a: AgentRun, l: Landed | undefined): AgentRun =>
+  l ? { ...a, ...l, effort: l.effort ?? a.effort, tokens: a.tokens + l.tokens, costUsd: a.costUsd + l.costUsd, steps: a.steps + l.steps } : a
+
+async function showSteps($: EngineInterface): Promise<void> {
+  if (!landed.size) return
+  const taken = new Map(landed)
+  landed.clear()
+  await update($, agents, list => list.map(a => withLanded(a, a.agentId ? taken.get(a.agentId) : undefined)))
 }
 
 // A subagent's response landed: its model, context, tokens and cost.
@@ -1477,33 +1553,23 @@ async function progressAfterStep(
   if (!agentId || !usage) return
 
   const model = usage.model || e.model
-  await update($, agents, list =>
-    list.map((a): AgentRun =>
-      a.agentId !== agentId
-        ? a
-        : {
-            ...a,
-            model,
-            effort: typeof e.effort === 'string' ? e.effort : a.effort,
-            status: 'running',
-            endedAt: undefined,
-            contextTokens:
-              (usage.input_tokens || 0) +
-              (usage.cache_read_input_tokens || 0) +
-              (usage.cache_creation_input_tokens || 0) +
-              (usage.output_tokens || 0),
-            contextMax: windowOf(model),
-            tokens:
-              a.tokens +
-              (usage.input_tokens || 0) +
-              (usage.output_tokens || 0) +
-              (usage.cache_read_input_tokens || 0) +
-              (usage.cache_creation_input_tokens || 0),
-            costUsd: a.costUsd + costOf(model, usage),
-            steps: a.steps + 1,
-          },
-    ),
-  )
+  const before = landed.get(agentId)
+  const context =
+    (usage.input_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0) + (usage.output_tokens || 0)
+  landed.set(agentId, {
+    model,
+    effort: typeof e.effort === 'string' ? e.effort : before?.effort,
+    contextTokens: context,
+    contextMax: windowOf(model),
+    tokens: (before?.tokens ?? 0) + context,
+    costUsd: (before?.costUsd ?? 0) + costOf(model, usage),
+    steps: (before?.steps ?? 0) + 1,
+  })
+  // One that was done and works again shows at once: with nothing running, the clock stands still.
+  const run = (await read($, agents)).find(a => a.agentId === agentId)
+  if (!run || run.status === 'running') return
+  const taken = takeLanded(agentId)
+  await update($, agents, list => list.map(a => (a.agentId === agentId ? { ...withLanded(a, taken), status: 'running' as const, endedAt: undefined } : a)))
 }
 
 // A bar drawn from Claude's own list leaves this long after it reached 100%.
@@ -1530,6 +1596,11 @@ async function setFlow($: EngineInterface, change: (prev: Flow | null) => Flow |
   const done = hit.done
   if (done) {
     await chime($, 'finish')
+    // The celebration over, the crab goes back to what Claude is doing.
+    $.clock.after(PARTY_MS, () => void (async () => {
+      const over = await $.clock.now()
+      await update($, now, () => over)
+    })())
     if (done.source === 'todo' || done.source === 'plan') {
       $.clock.after(AUTO_CLEAR_MS, () => void update($, flow, f => (f && f.isFinished && f.doneAt === done.doneAt ? null : f)))
     }
@@ -1865,9 +1936,11 @@ const registerProgress: Register = on => {
     const agentId = e.agentId
     if (agentId) {
       const at = await $.clock.now()
+      const taken = takeLanded(agentId)
       await update($, agents, list =>
-        list.map((a): AgentRun => {
-          if (a.agentId !== agentId) return a
+        list.map((shown): AgentRun => {
+          if (shown.agentId !== agentId) return shown
+          const a = withLanded(shown, taken)
           // A run whose steps went unseen still gets the turn's own sum.
           const fallback = a.steps === 0 && e.usage
           return {
@@ -1908,7 +1981,7 @@ const registerProgress: Register = on => {
     const list = await read($, agents)
     const f = await read($, flow)
     const p: Panel = await read($, panel)
-    const at = Math.max(await read($, now), ...list.map(a => a.startedAt), 0)
+    const at = Math.max(e.surface === 'desktop' ? await read($, paneNow) : await read($, now), ...list.map(a => a.startedAt), 0)
 
     const running = list.filter(a => a.status === 'running').reverse()
     const finished = list.filter(a => a.status !== 'running').reverse()
@@ -1956,9 +2029,9 @@ const registerProgress: Register = on => {
       if (p.isCompact) {
         return (
           <Box flexDirection="column" gap={1}>
-            <Svg source={sk(compactSvg(W, list, planned, t))} alt={`${list.length} ${s.agentsCount}, ${summary}`} width={W} height={32} />
+            {drawing(ui, 'crew', sk(compactSvg(W, list, planned, t)), `${list.length} ${s.agentsCount}, ${summary}`, W, 32, true)}
             {/* The crabs' row already carries the crew's cost and time. */}
-            {usage.turn ? <Svg key="usage" source={sk(usageSvg(W, { turn: usage.turn, crew: '' }))} alt={usage.turn} width={W} height={22} /> : null}
+            {usage.turn ? drawing(ui, 'usage', sk(usageSvg(W, { turn: usage.turn, crew: '' })), usage.turn, W, 22, true) : null}
             {toggleCompact}
           </Box>
         )
@@ -1969,35 +2042,28 @@ const registerProgress: Register = on => {
           <Box key="head" flexDirection="row" flexWrap="nowrap" justifyContent={title ? 'space-between' : 'flex-end'} alignItems="center">
             {title ? (
               <Box key="head-title" flexShrink={1} minWidth={0}>
-                <Svg source={sk(headerSvg(W - 110, title))} alt={title} />
+                {drawing(ui, 'title', sk(headerSvg(W - 110, title)), title, W - 110, HEADER_H)}
               </Box>
             ) : null}
             <Box key="head-btn" flexShrink={0}>
               {toggleCompact}
             </Box>
           </Box>
-          {hasUsage && <Svg key="usage" source={sk(usageSvg(W, usage))} alt={usageAlt} width={W} height={usageHeight(W, usage)} />}
-          {f && f.groups.length > 0 && (
-            <Svg source={sk(stepsSvg(W, f))} alt={stepsOf(f).map((x, i) => `${i < f.done || f.isFinished ? '✓' : i === f.done ? '→' : '○'} ${i + 1}. ${x}`).join(', ')} width={W} height={stepsHeight(f, W)} />
-          )}
+          {hasUsage && drawing(ui, 'usage', sk(usageSvg(W, usage)), usageAlt, W, usageHeight(W, usage), true)}
+          {f && f.groups.length > 0 &&
+            drawing(ui, 'steps', sk(stepsSvg(W, f)), stepsOf(f).map((x, i) => `${i < f.done || f.isFinished ? '✓' : i === f.done ? '→' : '○'} ${i + 1}. ${x}`).join(', '), W, stepsHeight(f, W), true)}
           {isEmpty && <Text dimColor>{s.empty}</Text>}
           {running.length > 0 && section('h-run', `${s.running} · ${running.length}`)}
-          {running.map(a => (
-            <Svg key={a.id} source={sk(agentSvg(W, a, at, styles.desktop))} alt={`${a.description}: ${modelName(a.model)}, ${s.isRunning}`} width={W} height={66} />
-          ))}
+          {running.map(a => drawing(ui, a.id, sk(agentSvg(W, a, at, styles.desktop)), `${a.description}: ${modelName(a.model)}, ${s.isRunning}`, W, 66, true))}
           {finished.length > 0 && toggleDone}
           {!p.isDoneCollapsed &&
             finished.map(a =>
-              isShrunk(a, at) ? (
-                <Svg key={a.id} source={sk(shrunkSvg(W, a, at))} alt={`${a.description}: ${s.isFinished}, ≈${fmtCost(a.costUsd)}`} width={W} height={SHRUNK_H} />
-              ) : (
-                <Svg key={a.id} source={sk(agentSvg(W, a, at, styles.desktop))} alt={`${a.description}: ${modelName(a.model)}, ${s.isFinished}`} width={W} height={66} />
-              ),
+              isShrunk(a, at)
+                ? drawing(ui, a.id, sk(shrunkSvg(W, a, at)), `${a.description}: ${s.isFinished}, ≈${fmtCost(a.costUsd)}`, W, SHRUNK_H, true)
+                : drawing(ui, a.id, sk(agentSvg(W, a, at, styles.desktop)), `${a.description}: ${modelName(a.model)}, ${s.isFinished}`, W, 66, true),
             )}
           {planned.length > 0 && section('h-plan', `${s.planned} · ${planned.length}`)}
-          {planned.map(pl => (
-            <Svg key={`plan-${pl.n}`} source={sk(plannedSvg(W, pl))} alt={`${pl.n}. ${pl.title}: ${s.isPlanned}`} width={W} height={46} />
-          ))}
+          {planned.map(pl => drawing(ui, `plan-${pl.n}`, sk(plannedSvg(W, pl)), `${pl.n}. ${pl.title}: ${s.isPlanned}`, W, 46, true))}
         </Box>
       )
     }
@@ -2214,7 +2280,7 @@ const registerProgress: Register = on => {
           .join(' · ')
       : ''
     const waitRow = !waiting ? null : vector ? (
-      fitRow('crab-wait-row', <ui.Svg key="crab-wait" source={skin(waitSvg(width, waitText), await skinOf($))} alt={waitText} />)
+      fitRow('crab-wait-row', drawing(ui, 'crab-wait', skin(waitSvg(width, waitText), await skinOf($)), waitText, width, H))
     ) : (
       <Text key="crab-wait" color={WAIT} bold wrap="truncate-end">
         ! {waitText}
@@ -2229,15 +2295,15 @@ const registerProgress: Register = on => {
 
     if (f === null) {
       if (waitRow) {
-        walk = null
+        walks[e.surface] = null
         return above(waitRow)
       }
       if (vector) {
-        const { Svg } = ui
         // At work the crab walks the free part of the row; asleep it keeps still.
-        walk = mood === 'sleep' ? null : nextWalk(walk, width, mood, status, note, t)
-        const art = walk ? walkSvg(width, walk, status, t, note) : moodSvg(width, mood, status)
-        return above(fitRow('crab-walk-row', <Svg key="crab-walk" source={skin(art, await skinOf($))} alt={status} />, crewButton))
+        const walk = mood === 'sleep' ? null : nextWalk(walks[e.surface] ?? null, width, mood, status, note, t)
+        walks[e.surface] = walk
+        const art = walk ? walkSvg(width, walk, status, note) : moodSvg(width, mood, status)
+        return above(fitRow('crab-walk-row', drawing(ui, 'crab-walk', skin(art, await skinOf($)), status, width, H), crewButton))
       }
       return above(
         <Box flexDirection="row" gap={1}>
@@ -2252,7 +2318,7 @@ const registerProgress: Register = on => {
     }
 
     // The bar's crab sits in its corner; when the bar goes, the walk sets off from there.
-    walk = parked(width - CRAB_W + 1, width, t)
+    walks[e.surface] = parked(width - CRAB_W + 1, width, t)
     const percent = `${Math.round(ratio(f) * 100)}%`
     const dismiss = (
       <Button
@@ -2300,7 +2366,7 @@ const registerProgress: Register = on => {
           </Box>
           {fitRow(
             'crab-bar-row',
-            <Svg key="crab-bar" source={skin(rowSvg(f, barW, mood, (await read($, styleA)).desktop, glide, party), await skinOf($))} alt={`${f.title}: ${label(f)}, ${percent} · ${status}`} />,
+            drawing(ui, 'crab-bar', skin(rowSvg(f, barW, mood, (await read($, styleA)).desktop, glide, party), await skinOf($)), `${f.title}: ${label(f)}, ${percent} · ${status}`, barW, rowHeight(f)),
           )}
         </Box>,
       ))
@@ -2376,6 +2442,8 @@ async function openPicker($: EngineInterface, tab: PickTab, title: string) {
 const blurOf = async ($: EngineInterface): Promise<Blur> => asBlur(await read($, blurA)) ?? DEFAULT_BLUR
 // Every 30 s: the app's HUD reads it, so its reset countdowns stay current.
 const tickA = atom({ plugin: 'crabhud', key: 'tick' } as const, 0)
+// The compact HUD in a narrow window shows the cost and the reset in turns: it redraws more often.
+let hudSwaps = false
 const STYLE_PANE = 'crabhud-style'
 // The picker's keys, one per style: the digits, then letters past nine.
 const STYLE_KEYS = '123456789abcdefg'.slice(0, STYLES.length).split('')
@@ -2918,7 +2986,7 @@ async function hudStart($: EngineInterface): Promise<void> {
         if (tick % 40 === 20) await pullSpend($)
         if (tick % 4 === 0) await applyUsage($, await $.session.usage())
         if (record === null && tick % 200 === 0) record = await findRecord($)
-        if (tick % 120 === 0) await update($, tickA, n => n + 1)
+        if (tick % 120 === 0 || (hudSwaps && tick % 40 === 0)) await update($, tickA, n => n + 1)
       } finally {
         busy = false
       }
@@ -3270,6 +3338,7 @@ async function stylePicker($: EngineInterface, e: RenderInput<'Pane'>): Promise<
 
 // /crabhud status: everything the mod shows, as text to read or copy.
 async function statusText($: EngineInterface): Promise<string> {
+  await showSteps($)
   const lang = (await read($, langA)) ?? 'en'
   const T = TEXT[lang]
   const S = T.status
@@ -3542,10 +3611,10 @@ const registerHud: Register = on => {
     // the spinner and Ultracode's wave in CSS), with ▾/▴ beside it to open
     // and close it.
     if (e.surface === 'desktop' && 'Svg' in els) {
-      const { Svg } = els
       await read($, tickA)
       const W = Math.max(240, (e.props.bodyColumns || 100) * pxPerCol(e.surface) - 40)
       const hud = hudSvg(props, W, props.expanded)
+      hudSwaps = !!hud.swaps
       const toggle = async () => {
         const open = !(await read($, expandedA))
         await update($, expandedA, () => open)
@@ -3558,7 +3627,7 @@ const registerHud: Register = on => {
       return below(
         <Box key="hud" flexDirection="row" flexWrap="nowrap" alignItems={props.expanded ? 'flex-start' : 'center'} gap={1}>
           <Box key="hud-art" flexShrink={1} minWidth={0}>
-            <Svg key="hud-svg" source={skin(hud.svg, await skinOf($))} alt={hud.alt} />
+            {drawing(els, 'hud-svg', skin(hud.svg, await skinOf($)), hud.alt, W, hud.height)}
           </Box>
           <Box key="hud-toggle-box" flexShrink={0}>
             <Button key="hud-toggle" label={props.expanded ? '▴' : '▾'} plain onPress={toggle} />
